@@ -93,6 +93,14 @@ function LoginInner() {
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  // 회원가입 필수 확인 — 이용약관 동의, 만 14세 이상 (개인정보처리방침 제3조)
+  const [agreeTerms, setAgreeTerms] = useState(false);
+  const [agreeAge, setAgreeAge] = useState(false);
+  const consentOk = agreeTerms && agreeAge;
+  const consentMissingMsg = [
+    "이용약관 동의와 만 14세 이상 확인에 체크해 주세요.",
+    "Please agree to the Terms and confirm you are 14 or older.",
+  ] as const;
   const [loading, setLoading] = useState(false);
   // 에러는 [한국어, English] 쌍(첫 렌더에서 정해져 언어 전환을 따라가야 하는 문구) 또는
   // 이미 현재 언어로 만들어진 문자열(제출 시점의 백엔드 에러 번역 결과).
@@ -150,6 +158,10 @@ function LoginInner() {
   }
 
   function startSocialLogin(provider: "google" | "kakao" | "naver") {
+    if (mode === "signup" && !consentOk) {
+      setError(consentMissingMsg);
+      return;
+    }
     setError(null);
     setLoading(true);
     // 무료 쿠폰 링크로 들어와 보관된 토큰이 있으면 함께 넘긴다 — 소셜 가입은 회원가입
@@ -166,6 +178,9 @@ function LoginInner() {
 
     try {
       if (mode === "signup") {
+        if (!consentOk) {
+          throw new Error(t(consentMissingMsg[0], consentMissingMsg[1]));
+        }
         if (password !== password2) {
           throw new Error(t("비밀번호가 일치하지 않습니다.", "Passwords do not match."));
         }
@@ -403,6 +418,48 @@ function LoginInner() {
               </div>
             )}
 
+            {mode === "signup" && (
+              <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={consentOk}
+                    onChange={(e) => { setAgreeTerms(e.target.checked); setAgreeAge(e.target.checked); setError(null); }}
+                    className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                  />
+                  <span className="font-semibold">{t("전체 동의", "Agree to all")}</span>
+                </label>
+                <div className="h-px bg-slate-200" />
+                <label className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={agreeTerms}
+                    onChange={(e) => { setAgreeTerms(e.target.checked); setError(null); }}
+                    className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                  />
+                  <span className="flex-1">
+                    <span className="text-indigo-600 font-semibold">{t("[필수]", "[Required]")}</span>{" "}
+                    {t("서비스 이용약관 동의", "I agree to the Terms of Service")}
+                  </span>
+                  <Link href="/terms" target="_blank" className="text-slate-400 underline underline-offset-2 hover:text-indigo-600">
+                    {t("보기", "View")}
+                  </Link>
+                </label>
+                <label className="flex items-center gap-2.5 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={agreeAge}
+                    onChange={(e) => { setAgreeAge(e.target.checked); setError(null); }}
+                    className="h-4 w-4 accent-indigo-600 cursor-pointer"
+                  />
+                  <span className="flex-1">
+                    <span className="text-indigo-600 font-semibold">{t("[필수]", "[Required]")}</span>{" "}
+                    {t("만 14세 이상입니다", "I am 14 years of age or older")}
+                  </span>
+                </label>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={loading}
@@ -488,20 +545,20 @@ function LoginInner() {
         </div>
       </div>
 
-      <p className="relative mt-6 text-xs text-slate-500 text-center">
+      <p className="relative mt-6 max-w-md text-xs text-slate-500 text-center leading-relaxed">
         {t(
           <>
-            가입 시{" "}
-            <span className="text-slate-400 underline underline-offset-2 cursor-pointer">서비스 이용약관</span>
-            {" "}및{" "}
-            <span className="text-slate-400 underline underline-offset-2 cursor-pointer">개인정보처리방침</span>
-            에 동의하는 것으로 간주됩니다.
+            회원가입에는{" "}
+            <Link href="/terms" target="_blank" className="text-slate-400 underline underline-offset-2 hover:text-white">서비스 이용약관</Link>
+            {" "}동의와 만 14세 이상 확인이 필요하며, 개인정보는{" "}
+            <Link href="/privacy" target="_blank" className="text-slate-400 underline underline-offset-2 hover:text-white">개인정보처리방침</Link>
+            에 따라 처리됩니다.
           </>,
           <>
-            By signing up, you agree to our{" "}
-            <span className="text-slate-400 underline underline-offset-2 cursor-pointer">Terms of Service</span>
-            {" "}and{" "}
-            <span className="text-slate-400 underline underline-offset-2 cursor-pointer">Privacy Policy</span>
+            Signing up requires agreeing to our{" "}
+            <Link href="/terms" target="_blank" className="text-slate-400 underline underline-offset-2 hover:text-white">Terms of Service</Link>
+            {" "}and being 14 or older. Personal data is handled under our{" "}
+            <Link href="/privacy" target="_blank" className="text-slate-400 underline underline-offset-2 hover:text-white">Privacy Policy</Link>
             .
           </>,
         )}
