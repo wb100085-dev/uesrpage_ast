@@ -5,6 +5,7 @@ import "./globals.css";
 import SessionGuard from "@/components/SessionGuard";
 import LangBoot from "@/components/LangBoot";
 import HackleAnalytics from "@/components/HackleAnalytics";
+import PolicyNoticePopup from "@/components/PolicyNoticePopup";
 
 const GA_ID = "G-RXEWRM02JQ";
 const FB_PIXEL_ID = "1041566044877220";
@@ -115,6 +116,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <SessionGuard />
         <Suspense fallback={null}><HackleAnalytics /></Suspense>
         {children}
+        <PolicyNoticePopup />
         <Script
           src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`}
           strategy="afterInteractive"
