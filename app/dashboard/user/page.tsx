@@ -9,6 +9,8 @@ import {
   authGetProfile,
   authUpdateProfile,
   authChangePassword,
+  authDeleteAccount,
+  WITHDRAW_CONFIRM_TEXT,
   type AuthUser,
 } from "@/lib/auth-api";
 import {
@@ -498,6 +500,34 @@ function UserDashboardInner() {
       setPwMessage({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setPwSaving(false);
+    }
+  }
+
+  /* ─── 회원 탈퇴 ───────────────────────────── */
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawForm, setWithdrawForm] = useState({ password: "", confirm: "", agreed: false });
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  // 소셜 로그인 전용 계정(has_password=false)은 비밀번호 없이 확인 문구로만 탈퇴한다.
+  const needsPassword = profile?.has_password !== false;
+  const canWithdraw = withdrawForm.agreed
+    && withdrawForm.confirm.trim() === WITHDRAW_CONFIRM_TEXT
+    && (!needsPassword || withdrawForm.password.length > 0);
+
+  async function handleWithdraw(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canWithdraw) return;
+    setWithdrawing(true);
+    setWithdrawError(null);
+    try {
+      await authDeleteAccount({
+        confirm: withdrawForm.confirm.trim(),
+        ...(needsPassword ? { password: withdrawForm.password } : {}),
+      });
+      router.replace("/");
+    } catch (err) {
+      setWithdrawError(err instanceof Error ? err.message : String(err));
+      setWithdrawing(false);
     }
   }
 
@@ -1427,6 +1457,127 @@ function UserDashboardInner() {
                     )}
                   </button>
                 </form>
+              </div>
+
+              {/* ── 회원 탈퇴 카드 ── */}
+              <div className="bg-white rounded-2xl border border-red-100 shadow-sm overflow-hidden">
+                <div className="px-6 py-4 border-b border-red-100 flex items-center gap-2">
+                  <AlertCircle size={16} className="text-red-500" />
+                  <h2 className="text-sm font-bold text-slate-800">{t("회원 탈퇴", "Delete account")}</h2>
+                </div>
+                <div className="px-6 py-5 space-y-4">
+                  <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
+                    <p>
+                      <strong className="text-slate-800">{t("바로 삭제되는 정보", "Deleted right away")}</strong>
+                      {" · "}
+                      {t("계정과 프로필, 내 조사 설계·결과·보고서, 임시저장, 작성한 후기",
+                        "Your account and profile, your studies, results and reports, drafts, and reviews")}
+                    </p>
+                    <p>
+                      <strong className="text-slate-800">{t("법령에 따라 보관되는 정보", "Kept as required by law")}</strong>
+                      {" · "}
+                      {t("결제 기록 5년(전자상거래법), 로그인 기록·쿠폰 사용 기록 1년. 기간이 지나면 파기합니다.",
+                        "Payment records for 5 years (E-Commerce Act); sign-in and coupon records for 1 year. They are destroyed after that.")}
+                      {" "}
+                      <Link href="/privacy" className="underline text-slate-500 hover:text-slate-700">
+                        {t("개인정보처리방침", "Privacy policy")}
+                      </Link>
+                    </p>
+                    {sub?.active && (
+                      <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-amber-800">
+                        <Info size={13} className="flex-shrink-0 mt-0.5" />
+                        {t("이용 중인 30일권이 있습니다. 탈퇴하면 남은 기간은 복구되지 않습니다. 환불은 탈퇴 전에 고객센터(hys@omninode.kr)로 문의해 주세요.",
+                          "You have an active 30-day pass. Its remaining time can't be restored after you leave. For a refund, contact support (hys@omninode.kr) before deleting your account.")}
+                      </p>
+                    )}
+                    <p className="text-red-600 font-semibold">
+                      {t("탈퇴하면 되돌릴 수 없습니다. 같은 이메일로 다시 가입해도 이전 조사는 복구되지 않습니다.",
+                        "This can't be undone. Signing up again with the same email won't bring back your past studies.")}
+                    </p>
+                  </div>
+
+                  {!withdrawOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawOpen(true)}
+                      className="w-full py-3 rounded-xl border border-red-200 text-red-600 font-semibold text-sm hover:bg-red-50 transition-all"
+                    >
+                      {t("회원 탈퇴 진행", "Continue to delete account")}
+                    </button>
+                  ) : (
+                    <form onSubmit={handleWithdraw} className="space-y-4">
+                      {needsPassword && (
+                        <div>
+                          <label htmlFor="withdraw-password" className="block text-xs font-semibold text-slate-600 mb-1.5">
+                            {t("현재 비밀번호", "Current password")}
+                          </label>
+                          <input
+                            id="withdraw-password"
+                            type="password"
+                            value={withdrawForm.password}
+                            onChange={(e) => setWithdrawForm((f) => ({ ...f, password: e.target.value }))}
+                            autoComplete="current-password"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-800 outline-none focus:bg-white focus:border-red-400 focus:ring-2 focus:ring-red-400/20 transition-all"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <label htmlFor="withdraw-confirm" className="block text-xs font-semibold text-slate-600 mb-1.5">
+                          {t(`확인을 위해 '${WITHDRAW_CONFIRM_TEXT}'를 입력해 주세요`, `Type "${WITHDRAW_CONFIRM_TEXT}" to confirm`)}
+                        </label>
+                        <input
+                          id="withdraw-confirm"
+                          type="text"
+                          value={withdrawForm.confirm}
+                          onChange={(e) => setWithdrawForm((f) => ({ ...f, confirm: e.target.value }))}
+                          placeholder={WITHDRAW_CONFIRM_TEXT}
+                          autoComplete="off"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-800 outline-none focus:bg-white focus:border-red-400 focus:ring-2 focus:ring-red-400/20 transition-all"
+                        />
+                      </div>
+                      <label htmlFor="withdraw-agree" className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
+                        <input
+                          id="withdraw-agree"
+                          type="checkbox"
+                          checked={withdrawForm.agreed}
+                          onChange={(e) => setWithdrawForm((f) => ({ ...f, agreed: e.target.checked }))}
+                          className="mt-0.5 accent-red-600"
+                        />
+                        {t("위 내용을 확인했으며, 탈퇴 후 되돌릴 수 없다는 데 동의합니다.",
+                          "I've read the above and understand that this can't be undone.")}
+                      </label>
+
+                      {withdrawError && (
+                        <div className="flex items-start gap-2 rounded-xl px-4 py-3 border bg-red-50 border-red-200">
+                          <AlertCircle size={14} className="text-red-500 flex-shrink-0 mt-0.5" />
+                          <p className="text-xs text-red-700 whitespace-pre-line">{withdrawError}</p>
+                        </div>
+                      )}
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWithdrawOpen(false);
+                            setWithdrawForm({ password: "", confirm: "", agreed: false });
+                            setWithdrawError(null);
+                          }}
+                          disabled={withdrawing}
+                          className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-semibold text-sm hover:bg-slate-200 transition-all disabled:opacity-60"
+                        >
+                          {t("취소", "Cancel")}
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={!canWithdraw || withdrawing}
+                          className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl bg-red-600 text-white font-semibold text-sm hover:bg-red-700 transition-all disabled:opacity-50"
+                        >
+                          {withdrawing ? <RefreshCw size={14} className="animate-spin" /> : t("탈퇴하기", "Delete my account")}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
               </div>
             </div>
           )}

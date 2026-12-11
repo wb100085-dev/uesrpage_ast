@@ -95,6 +95,8 @@ export interface AuthUser {
   /** 연락처 */
   phone?: string;
   is_active?: boolean;
+  /** 비밀번호가 있는 계정인지 — 소셜 로그인 전용 계정은 false (탈퇴 확인 방식이 다름) */
+  has_password?: boolean;
   is_staff?: boolean;
   is_superuser?: boolean;
   /** 서버에서 판정한 Atlas 전용 이용 권한. 관리자 권한과 별개. */
@@ -403,6 +405,29 @@ export async function authChangePassword(input: {
   } catch (e) {
     if (e instanceof ApiError) {
       throw new Error(translateAuthError(extractKoreanMessage(e.detail)));
+    }
+    throw e;
+  }
+}
+
+/** 탈퇴 확인 문구 — 백엔드 api/auth_views.py WITHDRAW_CONFIRM_TEXT 와 같아야 한다. */
+export const WITHDRAW_CONFIRM_TEXT = "탈퇴";
+
+/**
+ * 회원 탈퇴. 비밀번호 계정은 password 가 필요하고, 소셜 전용 계정은 확인 문구만 보낸다.
+ * 성공하면 이 기기의 로그인 정보도 지운다.
+ */
+export async function authDeleteAccount(input: { confirm: string; password?: string }): Promise<void> {
+  try {
+    await request("/api/auth/account/delete", { method: "POST", body: JSON.stringify(input) });
+    clearAuth();
+  } catch (e) {
+    if (e instanceof ApiError) {
+      const ko = extractKoreanMessage(e.detail);
+      if (getLang() !== "en") throw new Error(ko || "탈퇴 처리 중 오류가 발생했습니다.");
+      if (/비밀번호/.test(ko)) throw new Error("Incorrect password.");
+      if (/확인 문구/.test(ko)) throw new Error(`Type "${WITHDRAW_CONFIRM_TEXT}" exactly to confirm.`);
+      throw new Error("Something went wrong while deleting your account. Please try again or contact support.");
     }
     throw e;
   }
