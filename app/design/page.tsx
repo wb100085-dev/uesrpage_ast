@@ -57,6 +57,7 @@ import {
   type InfographicSummary,
   type SurveyResult,
   type SurveyReport,
+  extractQuestionsFromPdf,
 } from "@/lib/survey-api";
 
 /* ─────────────────────────────────────────
@@ -136,6 +137,9 @@ const PANEL_SIZES = [
   { size: 100, name: "스탠다드", nameEn: "Standard", price: "99,000원", priceEn: "₩99,000", desc: "의사결정에 바로 쓰는 표준 조사 1건.", descEn: "One standard study, ready for decision-making.", note: "건당 · 부가세 포함", noteEn: "per study · VAT incl." },
   { size: 500, name: "프로", nameEn: "Pro", price: "300,000원", priceEn: "₩300,000", desc: "표본을 키워 세부 집단까지 나눠 봅니다.", descEn: "A larger sample to break results down by subgroup.", note: "건당 · 부가세 포함", noteEn: "per study · VAT incl." },
 ] as const;
+
+/** 설문 문항 상한 — 직접 추가·설문지 업로드 모두 여기까지. 넘는 조사는 별도 문의로 받는다. */
+const MAX_SURVEY_QUESTIONS = 30;
 
 /** 이번 조사 인원 하한 — 인원 조절은 유료 이용자(100·500명 요금제, 30일권)만 한다.
  *  10명 이하로 돌리면 백엔드가 무료 체험(FREE_TRIAL_PANEL_SIZE=10)으로 취급해
@@ -692,6 +696,69 @@ function DesignPageInner() {
   const [qDraft, setQDraft] = useState<Partial<ApiQuestion>>({});
   const [editAllMode, setEditAllMode] = useState(false); // 전체 문항 일괄 수정 모드
   const [uploadedPdf, setUploadedPdf] = useState<string | null>(null);
+  // 설문지 PDF 업로드 → 서버가 문항을 인식해 설문을 바꾼다. 업로드를 지우면 원래 문항으로 되돌린다.
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [pdfMessage, setPdfMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const pdfPrevQuestions = useRef<ApiQuestion[] | null>(null);
+
+  async function handlePdfUpload(file: File) {
+    setPdfMessage(null);
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      setPdfMessage({ ok: false, text: t("PDF 파일만 올릴 수 있습니다.", "Only PDF files are supported.") });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setPdfMessage({ ok: false, text: t("10MB 이하 PDF만 올릴 수 있습니다.", "The PDF must be 10 MB or smaller.") });
+      return;
+    }
+    setPdfLoading(true);
+    try {
+      const r = await extractQuestionsFromPdf(file);
+      const qs: ApiQuestion[] = (r.questions || [])
+        .filter((q) => q && String(q.question || "").trim())
+        .map((q) => ({
+          type: q.type || "객관식",
+          title: q.title || "",
+          question: q.question,
+          options: Array.isArray(q.options) ? q.options : [],
+        }));
+      if (qs.length === 0) {
+        throw new Error(t("설문지에서 문항을 찾지 못했습니다. 문항이 글자로 된 PDF인지 확인해 주세요.",
+          "No questions were found in this file. Make sure the PDF contains selectable text."));
+      }
+      if (pdfPrevQuestions.current === null) pdfPrevQuestions.current = surveyQuestions;
+      const kept = qs.slice(0, MAX_SURVEY_QUESTIONS);
+      setSurveyQuestions(kept);
+      setUploadedPdf(file.name);
+      setPdfMessage({
+        ok: true,
+        text: qs.length > MAX_SURVEY_QUESTIONS
+          ? t(`문항 ${qs.length}개를 인식했고, 앞에서부터 최대 ${MAX_SURVEY_QUESTIONS}개까지만 반영했습니다. 나머지 문항까지 조사하시려면 별도로 문의해 주세요.`,
+              `Recognized ${qs.length} questions and applied the first ${MAX_SURVEY_QUESTIONS} (the maximum). To include the rest, please contact us.`)
+          : t(`문항 ${qs.length}개를 인식해 설문에 반영했습니다. 아래에서 확인하고 수정해 주세요.`,
+              `Recognized ${qs.length} questions and applied them to your survey. Review and edit them below.`),
+      });
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      setPdfMessage({
+        ok: false,
+        text: lang === "en" ? "We couldn't read questions from this PDF. Scanned or image-only PDFs aren't supported." : raw,
+      });
+      if (pdfInputRef.current) pdfInputRef.current.value = "";
+    } finally {
+      setPdfLoading(false);
+    }
+  }
+
+  function clearUploadedPdf() {
+    if (pdfPrevQuestions.current !== null) {
+      setSurveyQuestions(pdfPrevQuestions.current);
+      pdfPrevQuestions.current = null;
+    }
+    setUploadedPdf(null);
+    setPdfMessage(null);
+    if (pdfInputRef.current) pdfInputRef.current.value = "";
+  }
 
   // 문의 다이얼로그
   const [contactOpen, setContactOpen] = useState(false);
@@ -1463,7 +1530,10 @@ function DesignPageInner() {
   /* ── 문항 추가/삭제/일괄수정 ── */
   const blankQuestion = (): ApiQuestion => ({ type: "객관식", title: "", question: "", options: ["", ""] });
 
+  const atQuestionLimit = surveyQuestions.length >= MAX_SURVEY_QUESTIONS;
+
   function addQuestion() {
+    if (surveyQuestions.length >= MAX_SURVEY_QUESTIONS) return;
     const blank = blankQuestion();
     setSurveyQuestions((prev) => [...prev, blank]);
     if (!editAllMode) {
@@ -1474,6 +1544,7 @@ function DesignPageInner() {
 
   /** i번 문항 바로 아래에 새 문항 삽입 */
   function insertQuestion(i: number) {
+    if (surveyQuestions.length >= MAX_SURVEY_QUESTIONS) return;
     const blank = blankQuestion();
     setSurveyQuestions((prev) => [...prev.slice(0, i + 1), blank, ...prev.slice(i + 1)]);
     if (!editAllMode) {
@@ -2047,23 +2118,34 @@ function DesignPageInner() {
                 <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
                   <p className="text-xs font-semibold text-slate-500 mb-1">{t("설문지 직접 업로드", "Upload your own questionnaire")} <span className="font-normal text-slate-400">{t("(선택)", "(optional)")}</span></p>
                   <p className="text-[11px] text-slate-400 mb-2 break-keep leading-relaxed">{t("조사하고 싶은 설문지가 있는 경우에는 업로드하시면 자동으로 문항을 인식합니다.", "If you already have a questionnaire, upload it and we'll recognize the questions automatically.")}</p>
-                  <input ref={pdfInputRef} type="file" accept=".pdf" className="hidden"
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) setUploadedPdf(f.name); }} />
+                  <input ref={pdfInputRef} type="file" accept=".pdf,application/pdf" className="hidden"
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void handlePdfUpload(f); }} />
                   {uploadedPdf ? (
                     <div className="flex items-center gap-2 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl">
                       <FileText size={13} className="text-emerald-500 flex-shrink-0" />
                       <span className="text-xs text-emerald-700 font-medium flex-1 truncate">{uploadedPdf}</span>
-                      <button onClick={() => { setUploadedPdf(null); if (pdfInputRef.current) pdfInputRef.current.value = ""; }}>
+                      <button onClick={clearUploadedPdf} aria-label={t("업로드 취소하고 원래 문항으로 되돌리기", "Remove upload and restore the previous questions")}>
                         <X size={13} className="text-emerald-400 hover:text-emerald-600" />
                       </button>
                     </div>
                   ) : (
                     <button
                       onClick={() => pdfInputRef.current?.click()}
-                      className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 border-dashed border-slate-200 text-slate-400 text-xs hover:border-indigo-300 hover:text-indigo-500 hover:bg-indigo-50/40 transition-all"
+                      disabled={pdfLoading}
+                      className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 border-dashed border-slate-200 text-slate-400 text-xs hover:border-indigo-300 hover:text-indigo-500 hover:bg-indigo-50/40 transition-all disabled:opacity-60"
                     >
-                      <Upload size={13} /> {t("PDF 설문지 업로드", "Upload PDF questionnaire")}
+                      {pdfLoading ? (
+                        <><RefreshCw size={13} className="animate-spin" /> {t("문항 인식 중… (최대 1~2분)", "Recognizing questions… (up to 1–2 min)")}</>
+                      ) : (
+                        <><Upload size={13} /> {t("PDF 설문지 업로드", "Upload PDF questionnaire")}</>
+                      )}
                     </button>
+                  )}
+                  {pdfMessage && (
+                    <p className={`mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed break-keep ${pdfMessage.ok ? "text-emerald-700" : "text-red-600"}`}>
+                      {pdfMessage.ok ? <Check size={12} className="flex-shrink-0 mt-0.5" /> : <AlertCircle size={12} className="flex-shrink-0 mt-0.5" />}
+                      {pdfMessage.text}
+                    </p>
                   )}
                 </div>
                 <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col">
@@ -2344,15 +2426,36 @@ function DesignPageInner() {
                     </div>
                     )}
                     {/* 이 문항 바로 아래에 새 문항 삽입 */}
+                    {!atQuestionLimit && (
                     <button
                       onClick={() => insertQuestion(i)}
                       className="self-center inline-flex items-center gap-1 px-3 py-1 rounded-full border border-dashed border-slate-200 text-[11px] text-slate-400 hover:text-indigo-500 hover:border-indigo-300 hover:bg-indigo-50/50 transition-all"
                     >
                       <Plus size={11} /> {t("문항 추가", "Add question")}
                     </button>
+                    )}
                     </div>
                   );
                 })}
+
+                {atQuestionLimit && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+                    <p className="flex items-start gap-1.5 text-xs leading-relaxed break-keep text-amber-900">
+                      <Info size={13} className="flex-shrink-0 mt-0.5" />
+                      {t(
+                        `설문 문항은 최대 ${MAX_SURVEY_QUESTIONS}개까지 만들 수 있습니다. ${MAX_SURVEY_QUESTIONS}개를 넘는 조사가 필요하시면 별도로 문의해 주세요.`,
+                        `A survey can have up to ${MAX_SURVEY_QUESTIONS} questions. If you need more, please contact us.`,
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setContactOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-all"
+                    >
+                      <MessageSquare size={12} /> {t("문의하기", "Contact us")}
+                    </button>
+                  </div>
+                )}
 
                 {surveyQuestions.length === 0 && (
                   <button

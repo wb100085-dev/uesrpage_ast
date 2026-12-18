@@ -107,6 +107,26 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/**
+ * 설문지 PDF → 문항 추출 (백엔드 /api/survey/questions/from-pdf, multipart 'file').
+ * apiFetch 는 Content-Type 을 JSON 으로 박으므로 쓰지 않는다 — FormData 는 브라우저가
+ * boundary 를 붙인 Content-Type 을 직접 정해야 한다. 인증 헤더는 같은 방식으로 붙인다.
+ */
+export async function extractQuestionsFromPdf(file: File): Promise<{ questions: SurveyQuestion[]; page_count?: number }> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const headers = new Headers();
+  const tok = typeof window !== "undefined" ? getAccessToken() : null;
+  if (tok) headers.set("Authorization", `Bearer ${tok}`);
+  const res = await fetch(`${API_BASE}/api/survey/questions/from-pdf`, { method: "POST", body: fd, headers });
+  const body = await res.json().catch(() => ({} as Record<string, unknown>));
+  if (!res.ok) {
+    const msg = typeof body?.error === "string" ? body.error : "";
+    throw new Error(msg || `문항 인식 실패 (${res.status})`);
+  }
+  return body as { questions: SurveyQuestion[]; page_count?: number };
+}
+
 // ─── 전역 앱 설정 (관리자가 대시보드에서 지정) ────────────────
 // 관리자 페이지에서 저장한 기본 AI 모델/표본 수를 백엔드에서 조회해 따른다.
 // 세션당 1회만 호출하고 캐싱 (실패 시 하드코드 기본값으로 폴백).
