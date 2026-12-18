@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useRef, useEffect, Suspense } from "react";
+import { useState, useRef, useEffect, useSyncExternalStore, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   Sparkles, ArrowRight, ArrowLeft, MessageSquare,
-  Clock, Check, Pencil, Upload, FileText,
+  Check, Pencil, Upload, FileText,
   X, BarChart2, Target, Lightbulb, Trash2, Plus,
   AlertCircle, Wand2, ListChecks, Users, Save, RefreshCw,
   SlidersHorizontal, MapPin, Repeat, Lock, Send, MessageCircle, Info,
@@ -58,6 +58,8 @@ import {
   type SurveyResult,
   type SurveyReport,
   extractQuestionsFromPdf,
+  getMyQuestionLimit,
+  DEFAULT_USER_MAX_QUESTIONS,
 } from "@/lib/survey-api";
 
 /* ─────────────────────────────────────────
@@ -81,6 +83,20 @@ type ApiQuestion = {
   options: string[];
   image?: string | null; // 문항 첨부 이미지(data:URL). 실행 시 GPT 비전으로 함께 평가
 };
+
+/** 결제 흐름 테스트용 계정 — 권한 없이도 결제 버튼을 노출한다 */
+const PAYMENTS_TEST_EMAILS = ["test@tosspayments.co"];
+
+const subscribeNoop = () => () => {};
+/** 브라우저 저장값(localStorage) 기반 값 — 서버 렌더·하이드레이션 땐 serverValue, 이후 실제 값.
+ *  effect 에서 setState 하던 방식(렌더 2번)을 대신한다. get 은 원시값을 돌려줘야 한다. */
+function useClientValue<T>(get: () => T, serverValue: T): T {
+  return useSyncExternalStore(subscribeNoop, get, () => serverValue);
+}
+
+function isLoggedInNow(): boolean {
+  return Boolean(getAccessToken() && getCachedUser());
+}
 
 /** 이미지 파일 → base64 data:URL */
 function fileToDataUrl(file: File): Promise<string> {
@@ -137,9 +153,6 @@ const PANEL_SIZES = [
   { size: 100, name: "스탠다드", nameEn: "Standard", price: "99,000원", priceEn: "₩99,000", desc: "의사결정에 바로 쓰는 표준 조사 1건.", descEn: "One standard study, ready for decision-making.", note: "건당 · 부가세 포함", noteEn: "per study · VAT incl." },
   { size: 500, name: "프로", nameEn: "Pro", price: "300,000원", priceEn: "₩300,000", desc: "표본을 키워 세부 집단까지 나눠 봅니다.", descEn: "A larger sample to break results down by subgroup.", note: "건당 · 부가세 포함", noteEn: "per study · VAT incl." },
 ] as const;
-
-/** 설문 문항 상한 — 직접 추가·설문지 업로드 모두 여기까지. 넘는 조사는 별도 문의로 받는다. */
-const MAX_SURVEY_QUESTIONS = 30;
 
 /** 이번 조사 인원 하한 — 인원 조절은 유료 이용자(100·500명 요금제, 30일권)만 한다.
  *  10명 이하로 돌리면 백엔드가 무료 체험(FREE_TRIAL_PANEL_SIZE=10)으로 취급해
@@ -696,6 +709,14 @@ function DesignPageInner() {
   const [qDraft, setQDraft] = useState<Partial<ApiQuestion>>({});
   const [editAllMode, setEditAllMode] = useState(false); // 전체 문항 일괄 수정 모드
   const [uploadedPdf, setUploadedPdf] = useState<string | null>(null);
+  // 설문 문항 상한 — 관리자 전역 설정(기본 30)을 따른다. 직접 추가·설문지 업로드 모두 여기까지이고,
+  // 넘는 조사는 별도 문의로 받는다. 관리자가 등록한 확대 계정은 시스템 최대치(100).
+  const [maxQuestions, setMaxQuestions] = useState<number | null>(DEFAULT_USER_MAX_QUESTIONS);
+  useEffect(() => {
+    let alive = true;
+    getMyQuestionLimit().then((n) => { if (alive) setMaxQuestions(n); });
+    return () => { alive = false; };
+  }, []);
   // 설문지 PDF 업로드 → 서버가 문항을 인식해 설문을 바꾼다. 업로드를 지우면 원래 문항으로 되돌린다.
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfMessage, setPdfMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -727,14 +748,14 @@ function DesignPageInner() {
           "No questions were found in this file. Make sure the PDF contains selectable text."));
       }
       if (pdfPrevQuestions.current === null) pdfPrevQuestions.current = surveyQuestions;
-      const kept = qs.slice(0, MAX_SURVEY_QUESTIONS);
+      const kept = maxQuestions === null ? qs : qs.slice(0, maxQuestions);
       setSurveyQuestions(kept);
       setUploadedPdf(file.name);
       setPdfMessage({
         ok: true,
-        text: qs.length > MAX_SURVEY_QUESTIONS
-          ? t(`문항 ${qs.length}개를 인식했고, 앞에서부터 최대 ${MAX_SURVEY_QUESTIONS}개까지만 반영했습니다. 나머지 문항까지 조사하시려면 별도로 문의해 주세요.`,
-              `Recognized ${qs.length} questions and applied the first ${MAX_SURVEY_QUESTIONS} (the maximum). To include the rest, please contact us.`)
+        text: maxQuestions !== null && qs.length > maxQuestions
+          ? t(`문항 ${qs.length}개를 인식했고, 앞에서부터 최대 ${maxQuestions}개까지만 반영했습니다. 나머지 문항까지 조사하시려면 별도로 문의해 주세요.`,
+              `Recognized ${qs.length} questions and applied the first ${maxQuestions} (the maximum). To include the rest, please contact us.`)
           : t(`문항 ${qs.length}개를 인식해 설문에 반영했습니다. 아래에서 확인하고 수정해 주세요.`,
               `Recognized ${qs.length} questions and applied them to your survey. Review and edit them below.`),
       });
@@ -768,22 +789,27 @@ function DesignPageInner() {
   // 결제하기 버튼은 슈퍼유저/스태프 계정에만 노출. 일반 로그인·비로그인은 모두 숨김
   // (별도 문의로 안내). localStorage(캐시 사용자)는 마운트 후 effect에서
   // 읽어 SSR 하이드레이션 미스매치를 피한다.
-  const [paymentsEnabled, setPaymentsEnabled] = useState(false);
+  const paymentsEnabled = useClientValue(() => {
+    const u = getCachedUser();
+    // 결제버튼 노출: 슈퍼유저/스태프 + 테스트 계정 화이트리스트(권한 없이 결제 흐름 테스트용).
+    const email = (u?.email || "").trim().toLowerCase();
+    return Boolean(u?.is_superuser || u?.is_staff || PAYMENTS_TEST_EMAILS.includes(email));
+  }, false);
+  const [panelSize, setPanelSize] = useState<number>(10); // 요금제 한도(10·100·500명) — 결제 상품을 정한다
+  // 이번 조사에 실제로 쓸 인원 — 요금제 한도 안에서 조절한다. null 이면 한도만큼.
+  const [panelCount, setPanelCount] = useState<number | null>(null);
   // 상세보고서 무료 제공(결제 생략) 대상 여부 — 관리자 전역 설정의 이메일 목록 기준
   const [reportExempt, setReportExempt] = useState(false);
   // 비로그인 상태로 무료 열람 링크를 타고 들어와 보관 중인 토큰 (로그인하면 적용됨)
-  const [pendingFreeToken, setPendingFreeToken] = useState<string | null>(null);
   // 로그인 여부 — 안내문 노출 분기에 사용.
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const isLoggedIn = useClientValue(() => Boolean(getAccessToken() && getCachedUser()), false);
+  // 비로그인 — 링크로 들어와 보관된 토큰이 있으면 결과 단계에서 '로그인하고 무료 열람' 버튼 노출
+  const pendingFreeToken = useClientValue<string | null>(() => {
+    if (isLoggedInNow()) return null;
+    try { return localStorage.getItem(FREE_REPORT_PASS_KEY); } catch { return null; }
+  }, null);
   useEffect(() => {
-    const u = getCachedUser();
-    // 결제버튼 노출: 슈퍼유저/스태프 + 테스트 계정 화이트리스트(권한 없이 결제 흐름 테스트용).
-    const PAYMENTS_TEST_EMAILS = ["test@tosspayments.co"];
-    const email = (u?.email || "").trim().toLowerCase();
-    setPaymentsEnabled(Boolean(u?.is_superuser || u?.is_staff || PAYMENTS_TEST_EMAILS.includes(email)));
-    const logged = Boolean(getAccessToken() && u);
-    setIsLoggedIn(logged);
-    if (logged) {
+    if (isLoggedInNow()) {
       // 무료 열람 링크로 진입해 보관된 토큰이 있으면 먼저 리딤 → 그 결과 포함해 면제 확인
       redeemPendingReportToken()
         .then((redeemed) => (redeemed ? true : getReportExempt()))
@@ -793,11 +819,6 @@ function DesignPageInner() {
           if (exempt) setPanelSize(FREE_PROVISION_PANEL_SIZE);
         })
         .catch(() => {});
-    } else {
-      // 비로그인 — 링크로 들어와 보관된 토큰이 있으면 결과 단계에서 '로그인하고 무료 열람' 버튼 노출
-      try {
-        setPendingFreeToken(localStorage.getItem(FREE_REPORT_PASS_KEY));
-      } catch { /* noop */ }
     }
   }, []);
   // 비로그인 사용자가 대시보드 노드를 누르면 안내 토스트를 띄우고 이동은 막는다.
@@ -822,7 +843,6 @@ function DesignPageInner() {
     if (isLoggedIn && runJobId) {
       getReportExempt(runJobId).then(setReportExempt).catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn, runJobId]);
   const [runError, setRunError] = useState("");
   const [infographic, setInfographic] = useState<InfographicSummary | null>(null);
@@ -838,9 +858,6 @@ function DesignPageInner() {
   const [panelAxes, setPanelAxes] = useState<Record<AxisKey, string[]>>({
     genders: [], age_bands: [], economic_activities: [], education_levels: [], income_levels: [],
   });
-  const [panelSize, setPanelSize] = useState<number>(10); // 요금제 한도(10·100·500명) — 결제 상품을 정한다
-  // 이번 조사에 실제로 쓸 인원 — 요금제 한도 안에서 조절한다. null 이면 한도만큼.
-  const [panelCount, setPanelCount] = useState<number | null>(null);
   const panelMin = PAID_MIN_PANEL;
   const clampCount = (n: number) => Math.max(panelMin, Math.min(panelSize, Math.round(n) || panelMin));
   // 30일권 이용자는 패널 수가 100명으로 고정된다.
@@ -1051,13 +1068,13 @@ function DesignPageInner() {
     const id = parseInt(designIdFromUrl, 10);
     if (Number.isNaN(id)) return;
     let cancelled = false;
-    setDraftLoading(true);
     (async () => {
+      setDraftLoading(true);
       try {
         const { design } = await apiGetMyDesign(id);
         if (cancelled || !design) return;
         setDesignId(design.id);
-        if (design.trade_type) setTradeType(design.trade_type);
+        if (design.trade_type) changeTradeType(design.trade_type);
         // definition은 [거래방식] 머리말이 붙어있을 수 있으므로 제거
         const defText = (design.definition ?? "")
           .replace(/^\[거래방식\][^\n]*\n*/m, "")
@@ -1104,7 +1121,6 @@ function DesignPageInner() {
       }
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [designIdFromUrl]);
 
   /* ── 임시저장: URL ?draft= 로 들어오면 마운트 시 자동 로드 ── */
@@ -1113,15 +1129,15 @@ function DesignPageInner() {
     const id = parseInt(draftIdFromUrl, 10);
     if (Number.isNaN(id)) return;
     let cancelled = false;
-    setDraftLoading(true);
     (async () => {
+      setDraftLoading(true);
       try {
         const { draft } = await apiGetDraft(id);
         if (cancelled || !draft) return;
         setDraftId(draft.id);
         // input_data 복원
         const d = (draft.input_data || {}) as Record<string, unknown>;
-        if (typeof d.tradeType === "string") setTradeType(d.tradeType);
+        if (typeof d.tradeType === "string") changeTradeType(d.tradeType);
         if (d.productMode === "structured" || d.productMode === "free") setProductMode(d.productMode);
         if (Array.isArray(d.productAnswers)) setProductAnswers((d.productAnswers as string[]).slice(0, 5).concat(["", "", "", "", ""]).slice(0, 5));
         if (typeof d.productFree === "string") setProductFree(d.productFree);
@@ -1278,11 +1294,12 @@ function DesignPageInner() {
     };
   }
 
-  // 거래방식을 바꾸면 불일치 경고 리셋
-  useEffect(() => {
+  // 거래방식을 바꾸면 불일치 경고 리셋 (바꾸는 곳에서 함께 처리 — effect 로 하면 렌더가 한 번 더 돈다)
+  function changeTradeType(next: string) {
+    setTradeType(next);
     setTradeMismatchWarning("");
     tradeMismatchAck.current = false;
-  }, [tradeType]);
+  }
 
   /* ── Step 1→2: 가설 설계 API 호출 ── */
   // 거래방식을 정의 본문 앞에 명시해 AI가 컨텍스트로 활용 (가설·문항 생성 공용)
@@ -1530,10 +1547,10 @@ function DesignPageInner() {
   /* ── 문항 추가/삭제/일괄수정 ── */
   const blankQuestion = (): ApiQuestion => ({ type: "객관식", title: "", question: "", options: ["", ""] });
 
-  const atQuestionLimit = surveyQuestions.length >= MAX_SURVEY_QUESTIONS;
+  const atQuestionLimit = maxQuestions !== null && surveyQuestions.length >= maxQuestions;
 
   function addQuestion() {
-    if (surveyQuestions.length >= MAX_SURVEY_QUESTIONS) return;
+    if (atQuestionLimit) return;
     const blank = blankQuestion();
     setSurveyQuestions((prev) => [...prev, blank]);
     if (!editAllMode) {
@@ -1544,7 +1561,7 @@ function DesignPageInner() {
 
   /** i번 문항 바로 아래에 새 문항 삽입 */
   function insertQuestion(i: number) {
-    if (surveyQuestions.length >= MAX_SURVEY_QUESTIONS) return;
+    if (atQuestionLimit) return;
     const blank = blankQuestion();
     setSurveyQuestions((prev) => [...prev.slice(0, i + 1), blank, ...prev.slice(i + 1)]);
     if (!editAllMode) {
@@ -1739,7 +1756,7 @@ function DesignPageInner() {
                       <button
                         key={tr.code}
                         type="button"
-                        onClick={() => setTradeType(selected ? "" : tr.code)}
+                        onClick={() => changeTradeType(selected ? "" : tr.code)}
                         aria-pressed={selected}
                         title={`${L(tr.code)} (${tr.en})`}
                         className={`relative flex flex-col items-center text-center rounded-xl border-2 px-1.5 sm:px-2.5 py-4 transition-all duration-150 ${
@@ -1990,7 +2007,7 @@ function DesignPageInner() {
                       onClick={() => {
                         setSelectedHypotheses((prev) => {
                           const next = new Set(prev);
-                          next.has(i) ? next.delete(i) : next.add(i);
+                          if (next.has(i)) next.delete(i); else next.add(i);
                           return next;
                         });
                         setEditingHypIdx(null);
@@ -2443,8 +2460,8 @@ function DesignPageInner() {
                     <p className="flex items-start gap-1.5 text-xs leading-relaxed break-keep text-amber-900">
                       <Info size={13} className="flex-shrink-0 mt-0.5" />
                       {t(
-                        `설문 문항은 최대 ${MAX_SURVEY_QUESTIONS}개까지 만들 수 있습니다. ${MAX_SURVEY_QUESTIONS}개를 넘는 조사가 필요하시면 별도로 문의해 주세요.`,
-                        `A survey can have up to ${MAX_SURVEY_QUESTIONS} questions. If you need more, please contact us.`,
+                        `설문 문항은 최대 ${maxQuestions}개까지 만들 수 있습니다. ${maxQuestions}개를 넘는 조사가 필요하시면 별도로 문의해 주세요.`,
+                        `A survey can have up to ${maxQuestions} questions. If you need more, please contact us.`,
                       )}
                     </p>
                     <button

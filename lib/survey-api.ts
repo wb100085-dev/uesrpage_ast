@@ -137,6 +137,24 @@ export interface AppSettings {
   analysis_sido: string;
 }
 
+/** 설문 문항 상한 기본값 — 백엔드 설정을 못 읽었거나 값이 없을 때 */
+export const DEFAULT_USER_MAX_QUESTIONS = 30;
+
+/**
+ * 로그인 사용자의 설문 문항 상한. 관리자 전역 설정(기본 30)을 따르고, 관리자가 등록한
+ * 확대 계정이면 시스템 최대치(100). 서버가 null 을 주면 상한 없음. 조회 실패 시 기본값.
+ */
+export async function getMyQuestionLimit(): Promise<number | null> {
+  try {
+    const r = await apiFetch<{ max_questions: number | null; unlimited?: boolean }>("/api/settings/question-limit");
+    if (r.max_questions === null) return null;
+    const n = Number(r.max_questions);
+    return Number.isInteger(n) && n >= 1 ? n : DEFAULT_USER_MAX_QUESTIONS;
+  } catch {
+    return DEFAULT_USER_MAX_QUESTIONS;
+  }
+}
+
 let _settingsPromise: Promise<AppSettings> | null = null;
 
 export function getAppSettings(): Promise<AppSettings> {
