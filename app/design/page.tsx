@@ -137,6 +137,13 @@ const PANEL_SIZES = [
   { size: 500, name: "프로", nameEn: "Pro", price: "300,000원", priceEn: "₩300,000", desc: "표본을 키워 세부 집단까지 나눠 봅니다.", descEn: "A larger sample to break results down by subgroup.", note: "건당 · 부가세 포함", noteEn: "per study · VAT incl." },
 ] as const;
 
+/** 이번 조사 인원 하한 — 인원 조절은 유료 이용자(100·500명 요금제, 30일권)만 한다.
+ *  10명 이하로 돌리면 백엔드가 무료 체험(FREE_TRIAL_PANEL_SIZE=10)으로 취급해
+ *  결제 연결·상세보고서 자동 생성이 빠지므로 하한은 그보다 위에 둔다. */
+const PAID_MIN_PANEL = 20;
+/** 이 인원 이상이어야 상세보고서에 세부 집단(지역·연령·성별) 분석이 붙는다 — 백엔드 segment_report.MIN_RESPONDENTS */
+const SEGMENT_MIN_RESPONDENTS = 300;
+
 const STEPS: Step[] = ["input", "hyp_designing", "hyp_review", "survey_designing", "survey_review", "panel", "result", "survey_running", "survey_result"];
 // 단계별 기술 카피(참고용/SocialTwin_단계별_기술카피_최종.md) 매핑 — design 8단계
 const STEP_TO_NUM: Record<Step, number> = {
@@ -764,7 +771,11 @@ function DesignPageInner() {
   const [panelAxes, setPanelAxes] = useState<Record<AxisKey, string[]>>({
     genders: [], age_bands: [], economic_activities: [], education_levels: [], income_levels: [],
   });
-  const [panelSize, setPanelSize] = useState<number>(10);
+  const [panelSize, setPanelSize] = useState<number>(10); // 요금제 한도(10·100·500명) — 결제 상품을 정한다
+  // 이번 조사에 실제로 쓸 인원 — 요금제 한도 안에서 조절한다. null 이면 한도만큼.
+  const [panelCount, setPanelCount] = useState<number | null>(null);
+  const panelMin = PAID_MIN_PANEL;
+  const clampCount = (n: number) => Math.max(panelMin, Math.min(panelSize, Math.round(n) || panelMin));
   // 30일권 이용자는 패널 수가 100명으로 고정된다.
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   useEffect(() => {
@@ -777,6 +788,12 @@ function DesignPageInner() {
     return () => { cancelled = true; };
   }, []);
   const subActive = Boolean(subscription?.active);
+  // 인원 조절은 유료 이용자만 — 100·500명 요금제 또는 30일권. 무료 체험(10명)·무료 제공(100명)은 고정.
+  const canAdjustCount = !reportExempt && (subActive || panelSize > 10);
+  const runCount = canAdjustCount ? clampCount(panelCount ?? panelSize) : panelSize;
+  // 시도·성별·연령대 등 패널 조건도 유료 이용자만 고른다. 그 외에는 기본값(전국·전체)으로 조사한다.
+  const canCustomizePanel = canAdjustCount;
+  const effSido = canCustomizePanel ? panelSido : ["전국"];
 
   /* ── 조사 실행 전 결제 게이트 ──
      패널 수가 유료 구간(100·500명)이고 30일권 이용자가 아니면 결제를 먼저 받는다.
@@ -945,6 +962,7 @@ function DesignPageInner() {
   /** 체크박스 선택 → 백엔드가 쓰는 비율맵(라벨→%). 선택 라벨에 균등 배분. */
   function buildTargetFilters(): Record<string, Record<string, number>> {
     const out: Record<string, Record<string, number>> = {};
+    if (!canCustomizePanel) return out; // 무료 체험·무료 제공은 조건 없이(기본값) 조사
     for (const axis of PANEL_AXES) {
       const picked = panelAxes[axis.key];
       // 전체(빈 배열)이거나 모든 라벨을 고른 경우 = 제한 없음 → 축 자체를 보내지 않는다
@@ -1058,6 +1076,8 @@ function DesignPageInner() {
         }
         // 결제 후 복귀(?paid=)라면 결제 상품이 패널 수를 결정하므로 임시저장 값으로 덮지 않는다
         if (!paidParam && typeof d.panelSize === "number" && d.panelSize > 0) setPanelSize(d.panelSize);
+        // 조절한 인원은 결제 후 복귀에도 살린다(요금제 한도로 다시 잘린다)
+        if (typeof d.panelCount === "number" && d.panelCount > 0) setPanelCount(d.panelCount);
         // AI 결과 복원
         if (Array.isArray(draft.hypotheses)) setHypothesisTexts(draft.hypotheses);
         if (Array.isArray(draft.selected_hypotheses)) setSelectedHypotheses(new Set(draft.selected_hypotheses as number[]));
@@ -1103,7 +1123,7 @@ function DesignPageInner() {
         tradeType, productMode, productAnswers, productFree,
         purposeMode, purposeAnswers, purposeFree,
         // 패널 설정 — 결제 후 복귀·임시저장 복원에서 그대로 살아나야 한다
-        panelSido, panelAxes, panelSize,
+        panelSido, panelAxes, panelSize, panelCount,
       },
       hypotheses: hypothesisTexts,
       selected_hypotheses: Array.from(selectedHypotheses),
@@ -1352,7 +1372,7 @@ function DesignPageInner() {
     // 트래픽 퍼널의 '무료체험' 단계 — 결제 게이트를 통과해 무료 구간(10명)으로 실제
     // 실행에 들어간 시점에만 보낸다. 유료 조사는 결제완료 이벤트가 따로 집계한다.
     if (!panelProductKey(panelSize)) {
-      trackEvent("무료체험_실행", { 패널수: panelSize });
+      trackEvent("무료체험_실행", { 패널수: runCount });
     }
 
     const selected = [...selectedHypotheses].sort((a, b) => a - b).map((i) => hypothesisTexts[i]);
@@ -1366,7 +1386,7 @@ function DesignPageInner() {
     setStep("survey_running");
 
     // 패널 설정에서 고른 수를 로딩 화면(사람 아이콘·응답 카운터)에 그대로 반영
-    setSampleSize(panelSize);
+    setSampleSize(runCount);
 
     try {
       const { job_id } = await apiRunSurvey({
@@ -1377,8 +1397,8 @@ function DesignPageInner() {
         design_id: designId,
         trade_type: tradeType,
         // 패널 설정 — 시도는 복수 선택 시 첫 항목(백엔드는 단일 시도 문자열을 받는다)
-        sido: panelSido.includes("전국") ? "전국" : panelSido[0],
-        sample_size: panelSize,
+        sido: effSido.includes("전국") ? "전국" : effSido[0],
+        sample_size: runCount,
         target_filters: buildTargetFilters(),
         // 실행 전 결제분이 있으면 이 조사에 묶어 유료 기능(원본자료·패널 질문)을 연다
         ...(paidOrderId ? { order_id: paidOrderId } : {}),
@@ -1386,7 +1406,7 @@ function DesignPageInner() {
       setRunJobId(job_id);
 
       // 버튼 클릭과 구분: 서버가 실제 조사 작업을 접수한 뒤에만 집계한다.
-      trackEvent("조사실행_접수", { 패널수: panelSize, 무료체험: !panelProductKey(panelSize) });
+      trackEvent("조사실행_접수", { 패널수: runCount, 무료체험: !panelProductKey(panelSize) });
 
       stopPolling();
       pollRef.current = setInterval(async () => {
@@ -2379,6 +2399,34 @@ function DesignPageInner() {
               </div>
             </div>
 
+            {!canCustomizePanel && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4">
+                <Lock size={15} className="mt-0.5 shrink-0 text-amber-600" />
+                <p className="text-xs leading-relaxed break-keep text-amber-900">
+                  {reportExempt
+                    ? t(
+                        <>무료 제공 조사는 <strong className="font-bold">기본 설정(전국 · 전체 조건)</strong>으로 진행됩니다.
+                        조사 목적에 맞는 응답자 구성은 AI가 자동으로 잡아줍니다.</>,
+                        <>Complimentary studies use the <strong className="font-bold">default setup (nationwide, all groups)</strong>.
+                        AI automatically builds a respondent mix that fits your research objective.</>,
+                      )
+                    : t(
+                        <>무료 체험은 <strong className="font-bold">기본 설정(전국 · 전체 조건)</strong>으로 진행됩니다.
+                        시도·성별·연령대 등 조건 선택과 인원 조절은 아래에서 <strong className="font-bold">스탠다드·프로 요금제</strong>를
+                        고르면 이용할 수 있습니다.</>,
+                        <>The free trial uses the <strong className="font-bold">default setup (nationwide, all groups)</strong>.
+                        Pick the <strong className="font-bold">Standard or Pro plan</strong> below to choose regions, gender, age and more,
+                        and to adjust the number of respondents.</>,
+                      )}
+                </p>
+              </div>
+            )}
+
+            <fieldset
+              disabled={!canCustomizePanel}
+              aria-disabled={!canCustomizePanel}
+              className={`space-y-5 min-w-0 ${canCustomizePanel ? "" : "opacity-50 pointer-events-none select-none"}`}
+            >
             {/* 지역 */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6">
               <div className="flex items-center gap-2 mb-1">
@@ -2390,7 +2438,7 @@ function DesignPageInner() {
               <div className="flex flex-wrap gap-2">
                 {SIDO_OPTIONS.map((name) => {
                   const isAll = name === "전국";
-                  const checked = panelSido.includes(name);
+                  const checked = effSido.includes(name);
                   return (
                     <button
                       key={name}
@@ -2417,7 +2465,7 @@ function DesignPageInner() {
 
             {/* 인구 특성 축 */}
             {PANEL_AXES.map((axis) => {
-              const picked = panelAxes[axis.key];
+              const picked = canCustomizePanel ? panelAxes[axis.key] : [];
               const isAll = picked.length === 0;
               return (
                 <div key={axis.key} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6">
@@ -2466,6 +2514,7 @@ function DesignPageInner() {
                 </div>
               );
             })}
+            </fieldset>
 
             {/* 패널 수 — 요금제 */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-6">
@@ -2490,17 +2539,17 @@ function DesignPageInner() {
                       {subActive ? (
                         <>
                           <p className="text-sm font-bold text-slate-900">
-                            {t("30일권 이용 중 — 100명 고정", "30-day pass active — fixed at 100 respondents")}
+                            {t("30일권 이용 중 — 최대 100명", "30-day pass active — up to 100 respondents")}
                             <span className="ml-2 text-xs font-semibold text-indigo-600">
                               {t(`${subscription?.days_left}일 남음`, `${subscription?.days_left} days left`)}
                             </span>
                           </p>
                           <p className="mt-1 text-xs text-slate-600 leading-relaxed break-keep">
                             {t(
-                              <>30일권은 가상인구 <strong className="font-semibold">100명</strong> 규모로 고정되며,
+                              <>30일권은 가상인구 <strong className="font-semibold">최대 100명</strong> 규모로,
                             이용 기간 동안 <strong className="font-semibold">횟수 제한 없이</strong> 조사하실 수 있습니다.
                             이 조사는 추가 결제 없이 바로 진행됩니다.</>,
-                              <>The 30-day pass is fixed at <strong className="font-semibold">100 virtual respondents</strong>,
+                              <>The 30-day pass covers <strong className="font-semibold">up to 100 virtual respondents</strong>,
                               and you can run <strong className="font-semibold">unlimited studies</strong> during the pass period.
                               This study will run right away with no additional payment.</>,
                             )}
@@ -2532,7 +2581,7 @@ function DesignPageInner() {
                       <button
                         key={p.size}
                         type="button"
-                        onClick={() => setPanelSize(p.size)}
+                        onClick={() => { setPanelSize(p.size); setPanelCount(null); }}
                         className={`text-left rounded-xl border p-4 transition-all ${
                           active
                             ? "border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-200"
@@ -2565,6 +2614,59 @@ function DesignPageInner() {
                     );
                   })}
                 </div>
+              )}
+
+              {/* 이번 조사 인원 — 유료 이용자만, 요금제 한도 안에서 조절 */}
+              {canAdjustCount && (
+              <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="panel-count-range" className="text-xs font-bold text-slate-700">
+                    {t("이번 조사 인원", "Respondents for this study")}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="panel-count-input"
+                      type="number"
+                      inputMode="numeric"
+                      min={panelMin}
+                      max={panelSize}
+                      value={panelCount ?? panelSize}
+                      onChange={(e) => setPanelCount(e.target.value === "" ? panelMin : Number(e.target.value))}
+                      onBlur={() => setPanelCount(runCount)}
+                      aria-label={t("이번 조사 인원 직접 입력", "Enter the number of respondents")}
+                      className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-right text-sm font-bold text-slate-900 tabular-nums outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400/20"
+                    />
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {t(`/ 최대 ${panelSize}명`, `/ max ${panelSize}`)}
+                    </span>
+                  </div>
+                </div>
+                <input
+                  id="panel-count-range"
+                  type="range"
+                  min={panelMin}
+                  max={panelSize}
+                  step={panelSize > 100 ? 10 : panelSize > 10 ? 5 : 1}
+                  value={runCount}
+                  onChange={(e) => setPanelCount(Number(e.target.value))}
+                  className="mt-3 w-full accent-indigo-600"
+                />
+                <p className="mt-2 text-[11px] text-slate-500 leading-relaxed break-keep">
+                  {t(
+                    `요금제 한도(${panelSize}명) 안에서 ${panelMin}명까지 줄일 수 있습니다. 인원을 줄여도 요금은 같습니다.`,
+                    `You can lower this to as few as ${panelMin}, up to your plan's limit of ${panelSize}. The price stays the same.`,
+                  )}
+                </p>
+                {panelSize >= 500 && runCount < SEGMENT_MIN_RESPONDENTS && (
+                  <p className="mt-1.5 flex items-start gap-1.5 text-[11px] font-medium text-amber-700 leading-relaxed break-keep">
+                    <AlertCircle size={12} className="flex-shrink-0 mt-0.5" />
+                    {t(
+                      `${SEGMENT_MIN_RESPONDENTS}명 미만이면 상세보고서의 세부 집단(지역·연령·성별) 분석이 빠집니다.`,
+                      `Below ${SEGMENT_MIN_RESPONDENTS} respondents, the subgroup analysis (region, age, gender) is left out of the detailed report.`,
+                    )}
+                  </p>
+                )}
+              </div>
               )}
 
               {!subActive && !reportExempt && (
@@ -2608,7 +2710,7 @@ function DesignPageInner() {
                 { icon: <Target size={18} />, label: t("거래방식", "Business model"), value: (tradeType && L(tradeType)) || "—", accent: "indigo" },
                 { icon: <Lightbulb size={18} />, label: t("선택 가설", "Selected hypotheses"), value: t(`${selectedHypotheses.size}개`, `${selectedHypotheses.size}`), accent: "sky" },
                 { icon: <FileText size={18} />, label: t("설문 문항", "Survey questions"), value: t(`${surveyQuestions.length}개`, `${surveyQuestions.length}`), accent: "emerald" },
-                { icon: <Users size={18} />, label: t("패널 수", "Panel size"), value: t(`${panelSize}명`, `${panelSize}`), accent: "amber" },
+                { icon: <Users size={18} />, label: t("패널 수", "Panel size"), value: t(`${runCount}명`, `${runCount}`), accent: "amber" },
               ].map((k) => (
                 <div key={k.label} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center gap-4">
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center bg-${k.accent}-50 text-${k.accent}-500 flex-shrink-0`}>
@@ -2739,8 +2841,11 @@ function DesignPageInner() {
                       <Users size={15} className="text-slate-400" />
                       <div>
                         <p className="text-sm font-bold text-slate-900">
-                          {t(`가상인구 ${panelSize}명`, `${panelSize} virtual respondents`)}
-                          {subActive && <span className="ml-2 text-xs font-semibold text-indigo-600">{t("30일권 · 고정", "30-day pass · fixed")}</span>}
+                          {t(`가상인구 ${runCount}명`, `${runCount} virtual respondents`)}
+                          {runCount < panelSize && (
+                            <span className="ml-2 text-xs font-semibold text-slate-400">{t(`(요금제 최대 ${panelSize}명)`, `(plan max ${panelSize})`)}</span>
+                          )}
+                          {subActive && <span className="ml-2 text-xs font-semibold text-indigo-600">{t("30일권", "30-day pass")}</span>}
                         </p>
                         <p className="text-[11px] text-slate-500 mt-0.5">
                           {subActive
@@ -2769,7 +2874,7 @@ function DesignPageInner() {
                   <div>
                     <p className="text-xs font-bold text-slate-700 mb-2">{t("조사 지역", "Study region")}</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {panelSido.map((name) => (
+                      {effSido.map((name) => (
                         <span key={name} className="text-xs font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded px-2 py-1">{L(name)}</span>
                       ))}
                     </div>
@@ -2778,7 +2883,7 @@ function DesignPageInner() {
                   {/* 인구 특성 축 */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
                     {PANEL_AXES.map((axis) => {
-                      const picked = panelAxes[axis.key];
+                      const picked = canCustomizePanel ? panelAxes[axis.key] : [];
                       const isAll = picked.length === 0;
                       return (
                         <div key={axis.key}>
@@ -2838,9 +2943,9 @@ function DesignPageInner() {
                       {(() => {
                         const ps = PANEL_SIZES.find((p) => p.size === panelSize);
                         return t(
-                          <>가상인구 {panelSize}명 조사는{" "}
+                          <>{ps?.name} 요금제(최대 {panelSize}명) 조사는{" "}
                       {ps?.price} 결제 후 진행됩니다.</>,
-                          <>A {panelSize}-respondent study runs after a payment of {ps?.priceEn}.</>,
+                          <>A {ps?.nameEn} plan study (up to {panelSize} respondents) runs after a payment of {ps?.priceEn}.</>,
                         );
                       })()}
                     </p>
