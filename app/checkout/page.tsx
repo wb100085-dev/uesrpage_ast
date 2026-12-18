@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ShieldCheck, CreditCard, Landmark, Wallet, Loader2 } from "lucide-react";
+import { ArrowLeft, ShieldCheck, CreditCard, Landmark, Loader2 } from "lucide-react";
 import { loadTossPayments, ANONYMOUS } from "@tosspayments/tosspayments-sdk";
 import { createOrder, type CreateOrderResponse } from "@/lib/payments-api";
 import PaymentPendingDialog, { canOpenCheckout } from "@/components/PaymentPendingDialog";
@@ -42,10 +42,11 @@ const PRODUCT_EN = {
 };
 
 // 간편결제(토스페이·카카오페이 등)는 별도 method가 아니라 카드 결제창 안에서 선택됨.
+// 가상계좌는 받지 않는다 — 발급 시점엔 입금 전(WAITING_FOR_DEPOSIT)인데 입금 확인 경로가 없어
+// 미입금 주문이 결제완료로 처리됐다(2026-10-09). 서버도 DONE 이 아니면 승인하지 않는다.
 const METHODS = [
   { key: "CARD", label: "카드·간편결제", labelEn: "Card / easy pay", icon: CreditCard },
   { key: "TRANSFER", label: "계좌이체", labelEn: "Bank transfer", icon: Landmark },
-  { key: "VIRTUAL_ACCOUNT", label: "가상계좌", labelEn: "Virtual account", icon: Wallet },
 ] as const;
 type MethodKey = (typeof METHODS)[number]["key"];
 
